@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>World Timer · Globe</title>
-  <meta name="description" content="The world timer as a real globe: NASA imagery, a true day/night terminator, city lights, and a 24-hour ring fixed to the sun. WebGL, with VR and AR.">
+  <meta name="description" content="The world timer as a real globe: NASA imagery, a true day/night terminator, city lights, the Moon where it is right now, and a 24-hour ring fixed to the sun. WebGL, with VR and AR.">
   <meta name="theme-color" content="#000000">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%2317191d'/%3E%3Ccircle cx='32' cy='32' r='21' fill='%231e6aa8'/%3E%3Cpath d='M32 32V16M32 32l10 6' stroke='%23fff' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M28 3h8l-4 7z' fill='%231e90ff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/base.css">
@@ -26,6 +26,7 @@
     .lab i { font-style: normal; font-weight: 400; opacity: .8; margin-left: .5em; font-variant-numeric: tabular-nums; }
     .lab:hover, .lab:focus-visible { background: rgba(20, 24, 32, .8); outline: none; }
     .lab.home { color: #ffb347; }
+    .lab.moon { color: #cdd6e4; pointer-events: none; cursor: default; }
     .slider { display: flex; align-items: center; gap: 10px; justify-content: center; margin-top: 8px; font-size: .68rem; color: var(--muted); }
     .slider input { width: min(60vw, 320px); accent-color: #ffb347; }
     html.embed, html.embed body { height: 100%; }      /* embedded: fill the frame; the height is requested from the host below */
@@ -46,11 +47,12 @@
       <label class="slider"><span>−24h</span><input id="scrub" type="range" min="-1440" max="1440" step="5" value="0" aria-label="Time offset from now, in minutes"><span>+24h</span></label>
       <div class="chips" id="chips"></div>
     </div>
-    <p class="hint">Drag to turn the Earth · scroll or pinch to zoom · click a city to make it home · the ring is fixed to the sun: its 12 always faces noon</p>
+    <p class="hint">Drag to turn the Earth · scroll or pinch to zoom · click a city to make it home · the ring is fixed to the sun: its 12 always faces noon · the Moon is to scale, drawn 25× closer</p>
   </main>
   <script src="js/core.js"></script>
   <script src="js/site.js"></script>
   <script src="js/earth-tex.js"></script>
+  <script src="js/moon-tex.js"></script>
   <script src="js/page.js"></script>
   <script>
   (function () {
@@ -84,10 +86,11 @@
     var FS = [
       '#version 300 es', 'precision highp float;',
       'in vec3 vFar; out vec4 outColor;',
-      'uniform vec3 uCam, uSun; uniform sampler2D uDay, uNight, uAux, uRing;',
+      'uniform vec3 uCam, uSun, uMoonT; uniform vec4 uMoon; uniform mat3 uMoonAx; uniform sampler2D uDay, uNight, uAux, uRing, uLuna;',
       'uniform vec3 uCity[24]; uniform int uHome, uCities;',
       'uniform float uTime, uGrid, uStars, uBgAlpha, uRingOn, uSunLon, uReady;',
-      'const float PI = 3.14159265359; const float R0 = 1.30; const float R1 = 1.52;',
+      'const float PI = 3.14159265359; const float R0 = 1.30; const float R1 = 1.52; const float MR = 0.2727;',      // MR: the Moon's radius in Earth radii
+      '#define MOON { col = mix(col, mCol, mA); alpha = mix(alpha, 1.0, mA); }',
       'float hash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }',
       'vec3 stars(vec3 d){',
       '  float c = cos(uSunLon), s = sin(uSunLon); d = vec3(c * d.x - s * d.z, d.y, s * d.x + c * d.z);',      // sky stays put while the Earth turns
@@ -109,20 +112,47 @@
       '  float sunDot = max(dot(rd, uSun), 0.0);',
       '  vec3 sunGlow = vec3(1.0, 0.93, 0.8) * (pow(sunDot, 2500.0) * 4.0 + pow(sunDot, 180.0) * 0.5 + pow(sunDot, 12.0) * 0.08);',
       '  float dmin = sqrt(max(c - b * b + 1.0, 0.0));',                                                  // closest approach of the ray to the centre
-      '  if (disc > 0.0 && b < 0.0) {',
-      '    tS = -b - sqrt(disc);',
-      '    vec3 n = normalize(ro + rd * tS), v = -rd;',
+      '  bool hitE = disc > 0.0 && b < 0.0;',
+      '  float tN = -b - sqrt(max(disc, 0.0)), tE = b < 0.0 ? tN : 1e9, tR = 1e9, rA = 0.0; vec3 rCol = vec3(0.0);',      // how far along the ray the Earth (or its glow) and the ring sit
+      // the Moon is a second sphere on the same ray. uMoon.xyz is where it is drawn and uMoon.w how solid; uMoonT is where it really
+      // is, 60 Earth radii out, which is what the two shadows are worked out from. It is shaded here and laid in by depth further down.
+      '  vec3 mo = ro - uMoon.xyz, mCol = vec3(0.0); float mb = dot(mo, rd), mc = dot(mo, mo) - MR * MR, md = mb * mb - mc, tM = 1e9, mA = 0.0;',
+      '  float mdm = sqrt(max(mc - mb * mb + MR * MR, 0.0)), mfw = max(fwidth(mdm), 1e-5), tMn = -mb - sqrt(max(md, 0.0));',
+      '  if (uMoon.w > 0.0 && md > 0.0 && mb < 0.0 && mc > 0.0) {',
+      '    tM = tMn;',
+      '    vec3 nm = normalize(mo + rd * tMn), nt = nm * uMoonAx, sunT = uSun * uMoonAx, toE = -normalize(uMoon.xyz);',     // nt, sunT: in the Moon's own frame
+      '    float alb = samp(uLuna, nt, vec2(0.0)).r;',
+      '    float hx = samp(uLuna, nt, vec2(1.0 / 1024.0, 0.0)).g - samp(uLuna, nt, vec2(-1.0 / 1024.0, 0.0)).g;',
+      '    float hy = samp(uLuna, nt, vec2(0.0, 1.0 / 512.0)).g - samp(uLuna, nt, vec2(0.0, -1.0 / 512.0)).g;',
+      '    vec3 te = normalize(vec3(nt.z, 0.0, -nt.x) + vec3(1e-5, 0.0, 0.0)), tn = cross(nt, te);',
+      '    vec3 nb = normalize(nt - 4.0 * (hx * te - hy * tn));',                                         // relief from the elevation map
+      '    float mu0 = max(dot(nb, sunT), 0.0) * smoothstep(-0.02, 0.06, dot(nt, sunT)), mu = max(dot(nm, -rd), 0.0);',
+      '    float lit = min(mix(mu0, 2.0 * mu0 / (mu0 + mu + 0.08), 0.6), 1.3);',                          // dusty ground: a full moon is a flat disc, not a shaded ball
+      '    vec3 pt = uMoonT + nm * MR; float ax = dot(pt, uSun), sh = 1.0;',                              // the Earth's shadow: umbra inside penumbra
+      '    if (ax < 0.0) sh = smoothstep((1.0 + ax * 0.00461) * 1.02, 1.0 - ax * 0.0047, length(pt - uSun * ax));',
+      '    float es = 0.13 * (0.5 + 0.5 * dot(uSun, -toE)) * max(dot(nm, toE), 0.0);',                   // earthshine, strongest around new moon
+      '    mCol = alb * (vec3(1.0, 0.98, 0.94) * lit * sh + vec3(0.42, 0.11, 0.04) * lit * pow(1.0 - sh, 3.0) + vec3(0.6, 0.75, 1.0) * es + vec3(0.045, 0.052, 0.065));',
+      '    mA = clamp((MR - mdm) / mfw, 0.0, 1.0) * uMoon.w;',
+      '  }',
+      '  if (!hitE) col += sunGlow * uStars;',
+      '  bool mFarE = tM > tE;',
+      '  if (mFarE) MOON',                                                                                // the Moon beyond the Earth: drawn first, then covered
+      '  if (hitE) {',
+      '    tS = tN;',
+      '    vec3 n = normalize(ro + rd * tN), v = -rd;',
       '    vec3 day = samp(uDay, n, vec2(0.0)).rgb, night = samp(uNight, n, vec2(0.0)).rgb; vec4 aux = samp(uAux, n, vec2(0.0));',
       '    float water = smoothstep(0.35, 0.65, aux.r);',
       '    float ex = samp(uAux, n, vec2(1.0 / 1024.0, 0.0)).g - samp(uAux, n, vec2(-1.0 / 1024.0, 0.0)).g;',
       '    float ey = samp(uAux, n, vec2(0.0, 1.0 / 512.0)).g - samp(uAux, n, vec2(0.0, -1.0 / 512.0)).g;',
       '    vec3 te = normalize(vec3(n.z, 0.0, -n.x) + vec3(1e-5, 0.0, 0.0)), tn = cross(n, te);',
       '    vec3 nb = normalize(n - 5.0 * (ex * te - ey * tn) * (1.0 - water));',
-      '    float sd = dot(n, uSun), dayAmt = smoothstep(-0.12, 0.2, sd);',
-      '    float diff = max(dot(nb, uSun), 0.0);',
+      '    float sd = dot(n, uSun), dayAmt = smoothstep(-0.12, 0.2, sd), ecl = 1.0;',
+      '    vec3 q = n - uMoonT; float al = dot(q, uSun);',                                                // the Moon's shadow: how much of the sun it leaves showing
+      '    if (uMoon.w > 0.0 && al < 0.0) { float x = clamp(length(q - uSun * al) / (MR - al * 0.004667), 0.0, 1.0); ecl = 1.0 - (2.0 / PI) * (acos(x) - x * sqrt(1.0 - x * x)); }',
+      '    float diff = max(dot(nb, uSun), 0.0) * ecl;',
       '    vec3 e = day * (vec3(0.035, 0.05, 0.085) + 1.2 * pow(diff, 0.8));',
       '    vec3 hv = normalize(uSun + v);',
-      '    e += vec3(1.0, 0.94, 0.82) * pow(max(dot(n, hv), 0.0), 70.0) * water * 0.6 * dayAmt;',        // sun glint on the oceans
+      '    e += vec3(1.0, 0.94, 0.82) * pow(max(dot(n, hv), 0.0), 70.0) * water * 0.6 * dayAmt * ecl;',  // sun glint on the oceans
       '    float tw = smoothstep(-0.16, 0.02, sd) * (1.0 - smoothstep(0.02, 0.32, sd));',
       '    e = mix(e, e * vec3(1.3, 0.72, 0.45) + vec3(0.05, 0.015, 0.0), tw * 0.6);',                   // warm band along the terminator
       '    e += pow(night, vec3(1.5)) * vec3(1.0, 0.85, 0.6) * 2.4 * (1.0 - dayAmt);',                   // city lights
@@ -143,16 +173,18 @@
       '    }',
       '    float sa2 = 2.0 * (1.0 - dot(n, uSun));',
       '    e += vec3(1.0, 0.85, 0.3) * (1.0 - smoothstep(0.0, 0.00016, abs(sa2 - 0.0009))) * 0.9;',      // ring around the point with the sun overhead
+      '    float la2 = 2.0 * (1.0 - dot(n, normalize(uMoonT)));',
+      '    e += vec3(0.8, 0.87, 1.0) * (1.0 - smoothstep(0.0, 0.00013, abs(la2 - 0.0005))) * 0.8 * step(1e-6, uMoon.w);',      // and a paler one where the Moon is overhead
       '    float fres = pow(1.0 - max(dot(n, v), 0.0), 3.2);',
-      '    e += vec3(0.25, 0.5, 1.0) * fres * (0.12 + 0.88 * smoothstep(-0.25, 0.35, sd));',             // atmosphere
+      '    e += vec3(0.25, 0.5, 1.0) * fres * (0.12 + 0.88 * smoothstep(-0.25, 0.35, sd)) * (0.3 + 0.7 * ecl);',      // atmosphere
       '    float cover = clamp((1.0 - dmin) / max(fwidth(dmin), 1e-5), 0.0, 1.0);',
       '    e = mix(vec3(0.02, 0.03, 0.05), e, uReady);',
       '    col = mix(col, e, cover); alpha = mix(alpha, 1.0, cover);',
       '  } else if (b < 0.0) {',
       '    vec3 pc = normalize(ro - rd * b);',
       '    float halo = exp(-(dmin - 1.0) * 26.0) * 0.6 * (0.1 + 0.9 * smoothstep(-0.3, 0.4, dot(pc, uSun)));',
-      '    col += vec3(0.3, 0.55, 1.0) * halo + sunGlow * uStars; alpha = max(alpha, halo);',
-      '  } else { col += sunGlow * uStars; }',
+      '    col += vec3(0.3, 0.55, 1.0) * halo; alpha = max(alpha, halo);',
+      '  }',
       '  if (uRingOn > 0.0 && abs(rd.y) > 1e-5) {',
       '    float t = -ro.y / rd.y; vec3 p = ro + rd * t; float r = length(p.xz);',
       '    if (t > 0.0 && t < tS && r > R0 - 0.01 && r < R1 + 0.01) {',
@@ -163,9 +195,12 @@
       '      float ax = dFdx(la), bx = dFdx(lb), ay = dFdy(la), by = dFdy(lb); if (abs(bx) < abs(ax)) ax = bx; if (abs(by) < abs(ay)) ay = by;',
       '      vec4 rc = textureGrad(uRing, uv, vec2(ax / (2.0 * PI), dFdx(r) / (R1 - R0)), vec2(ay / (2.0 * PI), dFdy(r) / (R1 - R0)));',
       '      float fw = max(fwidth(r), 1e-5), edge = clamp((r - R0) / fw, 0.0, 1.0) * clamp((R1 - r) / fw, 0.0, 1.0);',
-      '      float a = rc.a * edge * uRingOn; col = mix(col, rc.rgb, a); alpha = mix(alpha, 1.0, a);',
+      '      rA = rc.a * edge * uRingOn; rCol = rc.rgb; tR = t;',
       '    }',
       '  }',
+      '  if (!mFarE && tM > tR) MOON',                                                                    // the Moon between the Earth and the near side of the ring
+      '  col = mix(col, rCol, rA); alpha = mix(alpha, 1.0, rA);',
+      '  if (tM <= tR) MOON',                                                                             // the Moon in front of everything
       '  outColor = vec4(col, alpha);',
       '}'
     ].join('\n');
@@ -174,14 +209,14 @@
     gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     gl.useProgram(prog);
-    var U = {}; ['uInv', 'uCam', 'uSun', 'uDay', 'uNight', 'uAux', 'uRing', 'uCity', 'uHome', 'uCities', 'uTime', 'uGrid', 'uStars', 'uBgAlpha', 'uRingOn', 'uSunLon', 'uReady'].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
+    var U = {}; ['uInv', 'uCam', 'uSun', 'uDay', 'uNight', 'uAux', 'uRing', 'uCity', 'uHome', 'uCities', 'uTime', 'uGrid', 'uStars', 'uBgAlpha', 'uRingOn', 'uSunLon', 'uReady', 'uMoon', 'uMoonAx', 'uMoonT', 'uLuna'].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
     var vao = gl.createVertexArray(); gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0); gl.bindAttribLocation(prog, 0, 'aPos'); gl.vertexAttribPointer(gl.getAttribLocation(prog, 'aPos'), 2, gl.FLOAT, false, 0, 0);
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
 
-    var aniso = gl.getExtension('EXT_texture_filter_anisotropic'), loaded = 0;
-    function texture(unit, src, repeat) {
+    var aniso = gl.getExtension('EXT_texture_filter_anisotropic'), loaded = 0, moonReady = false;
+    function texture(unit, src, repeat, done) {
       var t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([8, 12, 20, 255]));
       var apply = function (img) {
@@ -191,11 +226,12 @@
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
       };
-      if (typeof src === 'string') { var im = new Image(); im.onload = function () { apply(im); loaded++; }; im.src = src; } else apply(src);
+      if (typeof src === 'string') { var im = new Image(); im.onload = function () { apply(im); if (done) done(); else loaded++; }; im.src = src; } else apply(src);
       return apply;
     }
     texture(0, WT_TEX.day, true); texture(1, WT_TEX.night, true); texture(2, WT_TEX.aux, true);
-    gl.uniform1i(U.uDay, 0); gl.uniform1i(U.uNight, 1); gl.uniform1i(U.uAux, 2); gl.uniform1i(U.uRing, 3);
+    texture(4, window.WT_TEX_MOON || '', true, function () { moonReady = true; });      // no map, no Moon: the rest of the page carries on
+    gl.uniform1i(U.uDay, 0); gl.uniform1i(U.uNight, 1); gl.uniform1i(U.uAux, 2); gl.uniform1i(U.uRing, 3); gl.uniform1i(U.uLuna, 4);
 
     // the 24-hour ring is a flat strip drawn once on a 2D canvas: x runs east with the hours, the top edge is the inner rim
     (function () {
@@ -219,8 +255,11 @@
     var localTz = WT.localTz(), listeners = {};
     var S = {
       home: WT.homeFromHash() || WT.localCity(), lon: 0, lat: 20, dist: 0, zoom: 1, vlon: 0, vlat: 0, fly: true, drag: null, pinch: 0,
-      grid: 0, labels: true, ring: true, spin: false, lapse: null, resetting: false, xr: null, zones: null, zb: -1
+      grid: 0, labels: true, ring: true, moon: true, spin: false, lapse: null, resetting: false, xr: null, zones: null, zb: -1
     };
+    // The Moon is to scale with the Earth and sits over the right spot, but 60 Earth radii would put it far off the page, so
+    // the gap between them is drawn at about 1/25: 2.4 Earth radii at its mean distance, a little more or less as it really moves.
+    var MOON_R = 0.2727, MOON_GAP = 2.4 / 60.27;
     S.lon = S.home.lon; S.lat = WT.clamp(S.home.lat, -55, 55);
     function emit(n, a, b) { (listeners[n] || []).forEach(function (f) { f(a, b); }); }
     var shim = {       // the same surface the SVG watch offers, so js/page.js drives this page too
@@ -239,6 +278,13 @@
 
     // ---------- labels ----------
     var labBox = document.getElementById('labels'), labs = [];
+    var moonLab = { el: document.createElement('div'), t: document.createElement('i'), txt: '', vis: -1 };
+    moonLab.el.className = 'lab moon'; moonLab.el.appendChild(document.createTextNode('Moon')); moonLab.el.appendChild(moonLab.t);
+    function moonText(m) {
+      var p = m.phase, near = function (x) { return Math.abs(p - x) < 0.017; };          // within about half a day of the exact moment
+      return (p < 0.017 || p > 0.983 ? 'new' : near(0.25) ? 'first quarter' : near(0.5) ? 'full' : near(0.75) ? 'last quarter'
+        : (p < 0.5 ? 'waxing ' : 'waning ') + (p > 0.25 && p < 0.75 ? 'gibbous' : 'crescent')) + ' ' + Math.round(m.illum * 100) + '%';
+    }
     function refreshZones(force) {
       var ms = WT.now(), b = Math.floor(ms / 900000);
       if (!force && b === S.zb) return; S.zb = b;
@@ -255,6 +301,7 @@
         el.addEventListener('click', function () { shim.setHome(e.city); });
         labBox.appendChild(el); labs.push({ el: el, t: t, v: v, city: e.city, txt: '' });
       });
+      labBox.appendChild(moonLab.el);
       gl.uniform3fv(U.uCity, arr); gl.uniform1i(U.uCities, z.ring.length);
       gl.uniform1i(U.uHome, z.ring.map(function (e) { return e.city; }).indexOf(S.home));
     }
@@ -281,8 +328,9 @@
     canvas.addEventListener('wheel', function (ev) { if (WT.embed) return; ev.preventDefault(); S.zoom = WT.clamp(S.zoom * Math.exp(-ev.deltaY * (ev.deltaMode ? 0.03 : 0.0012)), 0.45, 3.2); }, { passive: false });
 
     // ---------- drawing ----------
-    function drawView(invVP, cam, sun, sunLon, stars, bgAlpha, t) {
+    function drawView(invVP, cam, sun, sunLon, stars, bgAlpha, t, moonPos, moonAlpha) {
       gl.uniformMatrix4fv(U.uInv, false, invVP); gl.uniform3fv(U.uCam, cam); gl.uniform3fv(U.uSun, sun);
+      gl.uniform4f(U.uMoon, moonPos[0], moonPos[1], moonPos[2], S.moon && moonReady ? Math.max(moonAlpha, 0.001) : 0);
       gl.uniform1f(U.uSunLon, sunLon); gl.uniform1f(U.uStars, stars); gl.uniform1f(U.uBgAlpha, bgAlpha);
       gl.uniform1f(U.uGrid, S.grid); gl.uniform1f(U.uRingOn, S.ring ? 1 : 0); gl.uniform1f(U.uTime, t); gl.uniform1f(U.uReady, loaded >= 3 ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -294,10 +342,11 @@
         if (pr >= 1) { WT.skew(S.lapse.base); S.lapse = null; } else WT.skew(S.lapse.base + (pr < 0.5 ? 4 * pr * pr * pr : 1 - Math.pow(-2 * pr + 2, 3) / 2) * 86400000);
       } else if (S.resetting) { var s = WT.skew() * Math.exp(-dt / 0.13); if (Math.abs(s) < 800) { s = 0; S.resetting = false; } WT.skew(s); }
       else if (S.spin) WT.skew(WT.skew() + dt * 3600000);            // one hour per second
-      var ms = WT.now(), sun = WT.sun(ms);
+      var ms = WT.now(), sun = WT.sun(ms), moon = WT.moon(ms), mv = moon.vec, md = moon.dist, mk = md * MOON_GAP;
+      gl.uniformMatrix3fv(U.uMoonAx, false, moon.axes); gl.uniform3f(U.uMoonT, mv[0] * md, mv[1] * md, mv[2] * md);
       refreshZones(false);
       emit('frame', S, ms);
-      return { dt: dt, ms: ms, sun: WT.vec(sun.lat, sun.lon), sunLon: sun.lon * D2R };
+      return { dt: dt, ms: ms, sun: WT.vec(sun.lat, sun.lon), sunLon: sun.lon * D2R, moon: moon, moonPos: [mv[0] * mk, mv[1] * mk, mv[2] * mk] };
     }
     var scrub = document.getElementById('scrub');
     function frame(tp) {
@@ -318,10 +367,24 @@
       var P = persp(32 * D2R, cw / ch, 0.1, 80), V = lookAt(eye);
       var Sh = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, shift, 0, 1]);             // lift the globe clear of the controls
       var VP = mul(Sh, mul(P, V));
+      // the Moon thins to a ghost while it crosses in front of the Earth, so it never hides the cities, and fades out if the camera comes right up to it
+      var mp = T.moonPos, mr = [mp[0] - eye[0], mp[1] - eye[1], mp[2] - eye[2]], ml = Math.hypot(mr[0], mr[1], mr[2]);
+      var mb = (mr[0] * eye[0] + mr[1] * eye[1] + mr[2] * eye[2]) / ml, mdisc = mb * mb - (S.dist * S.dist - 1);      // the ray from the eye to its centre, against the Earth
+      var aM = Math.asin(Math.min(1, MOON_R / ml)), over = WT.clamp((Math.asin(1 / S.dist) + aM - Math.acos(WT.clamp(-mb / S.dist, -1, 1))) / (2 * aM), 0, 1);
+      var inFront = ml * ml < S.dist * S.dist - 1, behind = !inFront && mb < 0 && mdisc > 0;
+      var mAlpha = (inFront ? 1 - 0.68 * over * over * (3 - 2 * over) : 1) * WT.clamp((ml - MOON_R * 1.4) / (MOON_R * 2), 0, 1);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cw, ch);
-      drawView(inv(VP), eye, T.sun, T.sunLon, 1, 1, tp / 1000);
+      drawView(inv(VP), eye, T.sun, T.sunLon, 1, 1, tp / 1000, mp, mAlpha);
       // labels
       var en = norm(eye), w = canvas.clientWidth, h = canvas.clientHeight, sec = Math.floor(T.ms / 60000);
+      var mq = xf(VP, mp), mvis = S.labels && S.moon && moonReady && mq[3] > 0 && !behind ? WT.clamp(mAlpha * 1.6, 0, 1) : 0;
+      if (mvis <= 0) { if (moonLab.vis !== 0) { moonLab.vis = 0; moonLab.el.style.opacity = 0; moonLab.el.style.visibility = 'hidden'; } }
+      else {
+        var mpx = MOON_R / (ml * th) * h * 0.5 * 0.72;                  // out to the upper right of the disc
+        moonLab.el.style.transform = 'translate(' + ((mq[0] * 0.5 + 0.5) * w + mpx + 2).toFixed(1) + 'px,' + ((0.5 - mq[1] * 0.5) * h - mpx - 16).toFixed(1) + 'px)';
+        if (moonLab.vis !== mvis) { moonLab.vis = mvis; moonLab.el.style.opacity = mvis.toFixed(2); moonLab.el.style.visibility = 'visible'; }
+        var mtxt = moonText(T.moon); if (moonLab.txt !== mtxt) { moonLab.txt = mtxt; moonLab.t.textContent = mtxt; }
+      }
       labs.forEach(function (L) {
         var facing = L.v[0] * en[0] + L.v[1] * en[1] + L.v[2] * en[2], vis = S.labels ? WT.clamp((facing - (1 / S.dist) - 0.06) * 6, 0, 1) : 0;
         if (vis <= 0) { if (L.vis !== 0) { L.vis = 0; L.el.style.opacity = 0; L.el.style.visibility = 'hidden'; } return; }
@@ -359,7 +422,7 @@
               var vp = layer.getViewport(view); gl.viewport(vp.x, vp.y, vp.width, vp.height);
               var invVP = mul(invModel, mul(view.transform.matrix, inv(view.projectionMatrix)));       // clip space -> globe space
               var cam = xf(invModel, [view.transform.position.x, view.transform.position.y, view.transform.position.z]);
-              drawView(invVP, cam.slice(0, 3), T.sun, T.sunLon, mode === 'immersive-ar' ? 0 : 1, mode === 'immersive-ar' ? 0 : 1, tp / 1000);
+              drawView(invVP, cam.slice(0, 3), T.sun, T.sunLon, mode === 'immersive-ar' ? 0 : 1, mode === 'immersive-ar' ? 0 : 1, tp / 1000, T.moonPos, 1);
             });
           };
           session.requestAnimationFrame(loop);
@@ -374,6 +437,7 @@
     WT.chip(page.chips, 'Grid', function (b) { S.grid = S.grid ? 0 : 1; b.setAttribute('aria-pressed', !!S.grid); }, 'Meridians every 15°: one per hour of time');
     var lc = WT.chip(page.chips, 'Labels', function (b) { S.labels = !S.labels; b.setAttribute('aria-pressed', S.labels); }, 'City labels'); lc.setAttribute('aria-pressed', true);
     var rc = WT.chip(page.chips, 'Ring', function (b) { S.ring = !S.ring; b.setAttribute('aria-pressed', S.ring); }, '24-hour ring'); rc.setAttribute('aria-pressed', true);
+    var mc = WT.chip(page.chips, 'Moon', function (b) { S.moon = !S.moon; b.setAttribute('aria-pressed', S.moon); }, 'The Moon: to scale with the Earth, over the right spot and lit as it is now. Only the gap between them is shortened.'); mc.setAttribute('aria-pressed', true);
     scrub.addEventListener('input', function () { shim.cancelAnim(); WT.skew(+scrub.value * 60000); });
     if (navigator.xr && navigator.xr.isSessionSupported) {
       [['immersive-vr', 'Enter VR'], ['immersive-ar', 'Enter AR']].forEach(function (m) {

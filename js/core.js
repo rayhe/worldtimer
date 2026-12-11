@@ -68,7 +68,7 @@
     var dec = Math.asin(Math.sin(e) * Math.sin(L)) / D2R;
     var gmst = (18.697374558 + 24.06570982441908 * d) * 15;
     var lon = ((ra - gmst) % 360 + 540) % 360 - 180;
-    return { lat: dec, lon: lon };
+    return { lat: dec, lon: lon, elon: L / D2R };          // elon: ecliptic longitude, for the moon's phase
   };
   /** Solar elevation in degrees at a place. */
   WT.elevation = function (sun, lat, lon) {
@@ -84,6 +84,53 @@
   WT.moonPhase = function (ms) {
     var p = ((ms / 86400000 - 10962.76) / 29.530588853) % 1;
     return p < 0 ? p + 1 : p;
+  };
+
+  // ---------- moon ----------
+  // The largest periodic terms of the lunar theory as tabulated by Meeus (Astronomical Algorithms, ch. 47), five numbers
+  // each: multiples of D, M, M', F and a coefficient. Longitude and latitude in 1e-6 degrees, distance in metres.
+  var MOON_LON = [0, 0, 1, 0, 6288774, 2, 0, -1, 0, 1274027, 2, 0, 0, 0, 658314, 0, 0, 2, 0, 213618, 0, 1, 0, 0, -185116, 0, 0, 0, 2, -114332, 2, 0, -2, 0, 58793,
+    2, -1, -1, 0, 57066, 2, 0, 1, 0, 53322, 2, -1, 0, 0, 45758, 0, 1, -1, 0, -40923, 1, 0, 0, 0, -34720, 0, 1, 1, 0, -30383, 2, 0, 0, -2, 15327,
+    0, 0, 1, 2, -12528, 0, 0, 1, -2, 10980, 4, 0, -1, 0, 10675, 0, 0, 3, 0, 10034, 4, 0, -2, 0, 8548, 2, 1, -1, 0, -7888, 2, 1, 0, 0, -6766,
+    1, 0, -1, 0, -5163, 1, 1, 0, 0, 4987, 2, -1, 1, 0, 4036, 2, 0, 2, 0, 3994, 4, 0, 0, 0, 3861, 2, 0, -3, 0, 3665, 0, 1, -2, 0, -2689, 2, 0, -1, 2, -2602,
+    2, -1, -2, 0, 2390, 1, 0, 1, 0, -2348, 2, -2, 0, 0, 2236, 0, 1, 2, 0, -2120, 0, 2, 0, 0, -2069, 2, -2, -1, 0, 2048, 2, 0, 1, -2, -1773,
+    2, 0, 0, 2, -1595, 4, -1, -1, 0, 1215, 0, 0, 2, 2, -1110, 3, 0, -1, 0, -892];
+  var MOON_LAT = [0, 0, 0, 1, 5128122, 0, 0, 1, 1, 280602, 0, 0, 1, -1, 277693, 2, 0, 0, -1, 173237, 2, 0, -1, 1, 55413, 2, 0, -1, -1, 46271, 2, 0, 0, 1, 32573,
+    0, 0, 2, 1, 17198, 2, 0, 1, -1, 9266, 0, 0, 2, -1, 8822, 2, -1, 0, -1, 8216, 2, 0, -2, -1, 4324, 2, 0, 1, 1, 4200, 2, 1, 0, -1, -3359,
+    2, -1, -1, 1, 2463, 2, -1, 0, 1, 2211, 2, -1, -1, -1, 2065, 0, 1, -1, -1, -1870, 4, 0, -1, -1, 1828, 0, 1, 0, 1, -1794, 0, 0, 0, 3, -1749,
+    0, 1, -1, 1, -1565, 1, 0, 0, 1, -1491, 0, 1, 1, 1, -1475, 0, 1, 1, -1, -1410, 0, 1, 0, -1, -1344, 1, 0, 0, -1, -1335, 0, 0, 3, 1, 1107,
+    4, 0, 0, -1, 1021, 4, 0, -1, 1, 833];
+  var MOON_DIST = [0, 0, 1, 0, -20905355, 2, 0, -1, 0, -3699111, 2, 0, 0, 0, -2955968, 0, 0, 2, 0, -569925, 2, 0, -2, 0, 246158, 2, -1, 0, 0, -204586, 2, 0, 1, 0, -170733,
+    2, -1, -1, 0, -152138, 0, 1, -1, 0, -129620, 1, 0, 0, 0, 108743, 0, 1, 1, 0, 104755, 0, 0, 1, -2, 79661, 0, 1, 0, 0, 48888];
+  /** The Moon at an instant: the sublunar point (degrees, good to ~0.01 deg), distance in Earth radii, phase 0..1 (0 = new,
+      0.5 = full), the lit fraction of the disc, and where the body points. `vec` is the direction to the Moon and `axes` its own
+      frame, both in the frame of WT.vec: three rows giving its prime meridian (the mean centre of the near side), its north
+      pole, and 90 W. */
+  WT.moon = function (ms) {
+    var d = ms / 86400000 - 10957.5, T = (d + 69.2 / 86400) / 36525;            // the lunar theory runs on dynamical time: UT + ~69 s
+    var Lp = (218.3164477 + 481267.88123421 * T - 0.0015786 * T * T) * D2R, D = (297.8501921 + 445267.1114034 * T - 0.0018819 * T * T) * D2R;
+    var M = (357.5291092 + 35999.0502909 * T) * D2R, Mp = (134.9633964 + 477198.8675055 * T + 0.0087414 * T * T) * D2R;
+    var F = (93.2720950 + 483202.0175233 * T - 0.0036539 * T * T) * D2R, E = 1 - 0.002516 * T;
+    function series(t, fn) {
+      for (var s = 0, i = 0; i < t.length; i += 5) s += t[i + 4] * (t[i + 1] ? (t[i + 1] % 2 ? E : E * E) : 1) * fn(t[i] * D + t[i + 1] * M + t[i + 2] * Mp + t[i + 3] * F);
+      return s;
+    }
+    var A1 = (119.75 + 131.849 * T) * D2R, A2 = (53.09 + 479264.290 * T) * D2R, A3 = (313.45 + 481266.484 * T) * D2R;
+    var lam = Lp + (series(MOON_LON, Math.sin) + 3958 * Math.sin(A1) + 1962 * Math.sin(Lp - F) + 318 * Math.sin(A2)) * 1e-6 * D2R;
+    var bet = (series(MOON_LAT, Math.sin) - 2235 * Math.sin(Lp) + 382 * Math.sin(A3) + 175 * Math.sin(A1 - F) + 175 * Math.sin(A1 + F) + 127 * Math.sin(Lp - Mp) - 115 * Math.sin(Lp + Mp)) * 1e-6 * D2R;
+    var dist = (385000.56 + series(MOON_DIST, Math.cos) / 1000) / 6378.14;
+    // ecliptic of date -> equator of date -> turning with the Earth -> the frame of WT.vec
+    var e = (23.439 - 0.00000036 * d) * D2R, ce = Math.cos(e), se = Math.sin(e), th = (18.697374558 + 24.06570982441908 * d) * 15 * D2R, ct = Math.cos(th), st = Math.sin(th);
+    function frame(x, y, z) { var ye = y * ce - z * se; return [x * ct + ye * st, y * se + z * ce, x * st - ye * ct]; }
+    var cb = Math.cos(bet), v = frame(cb * Math.cos(lam), cb * Math.sin(lam), Math.sin(bet));
+    // Cassini's laws: the pole leans 1.54 deg from the ecliptic pole, toward the descending node of the orbit, and the prime
+    // meridian sits the mean argument of latitude F on from the node. Drawn this way the real librations come out by themselves.
+    var Om = (125.0445479 - 1934.1362891 * T + 0.0020754 * T * T) * D2R, co = Math.cos(Om), so = Math.sin(Om), ci = Math.cos(1.54242 * D2R), si = Math.sin(1.54242 * D2R);
+    var cf = Math.cos(F), sf = Math.sin(F), n = [-co, -so, 0], m = [ci * so, -ci * co, si];
+    var axes = frame(cf * n[0] + sf * m[0], cf * n[1] + sf * m[1], sf * m[2]).concat(frame(-si * so, si * co, ci), frame(sf * n[0] - cf * m[0], sf * n[1] - cf * m[1], -cf * m[2]));
+    var el = ((lam / D2R - WT.sun(ms).elon) % 360 + 360) % 360, psi = Math.acos(cb * Math.cos(el * D2R));      // elongation from the sun
+    var ph = Math.atan2(23455 * Math.sin(psi), dist - 23455 * Math.cos(psi));                                 // phase angle; the sun is ~23455 Earth radii off
+    return { lat: Math.asin(v[1]) / D2R, lon: Math.atan2(-v[2], v[0]) / D2R, dist: dist, vec: v, axes: axes, phase: el / 360, illum: (1 + Math.cos(ph)) / 2 };
   };
 
   // ---------- cities: [name, zone, lat, lon]; order is priority when several share an offset ----------
@@ -229,7 +276,7 @@
     ['orbit.html', 'Orbit', 'Travelling counter that circles the cities'],
     ['atelier.html', 'Atelier', 'Build your own dial'],
     ['nocturne.html', 'Nocturne', 'Lume, torch and repeater'],
-    ['globe.html', 'Globe', 'WebGL Earth, VR and AR'],
+    ['globe.html', 'Globe', 'WebGL Earth and Moon, VR and AR'],
     ['planisphere.html', 'Planisphere', 'Flat map and meeting planner'],
     ['worldtimer.html', 'Original', 'The first version']
   ];

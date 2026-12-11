@@ -15,7 +15,7 @@ An interactive world-time watch for the browser: 24 cities, a 24-hour ring that 
 | [`orbit.html`](orbit.html) · **Orbit** | Travelling time. The city ring stays put; a satellite counter with its own hands glides round it to show local time, its red arrow pointing at the city, while a window at 12 keeps home time on 24 hours. Click a city, press the pusher at 9, or drag the counter. |
 | [`atelier.html`](atelier.html) · **Atelier** | Build your own: 5 cases, 6 dials, 8 hand sets, 7 hand finishes, 6 index styles, 4 maps, 4 movements. The configuration lives in the URL. |
 | [`nocturne.html`](nocturne.html) · **Nocturne** | The watch in the dark. Your pointer is a torch that charges the lume; click the dial to strike the time on a minute repeater. |
-| [`globe.html`](globe.html) · **Globe** | A real globe in WebGL: NASA imagery, city lights, atmosphere, and an hour ring fixed to the sun. VR and AR through WebXR. |
+| [`globe.html`](globe.html) · **Globe** | A real globe in WebGL: NASA imagery, city lights, atmosphere, the Moon where it is right now, and an hour ring fixed to the sun. VR and AR through WebXR. |
 | [`planisphere.html`](planisphere.html) · **Planisphere** | A live sunlight map with a draggable multi-city timeline for finding meeting times. |
 | [`worldtimer.html`](worldtimer.html) · **Original** | The first version, unchanged, still a single self-contained file. |
 
@@ -54,26 +54,29 @@ Any page can be shown inside another page with `<iframe src="chrono.html?embed">
 ## Structure
 
 ```
-js/core.js        virtual clock, time-zone and solar maths, city data, variant nav
+js/core.js        virtual clock, time-zone, solar and lunar maths, city data, variant nav
 js/watch.js       the SVG watch engine shared by Heritage, Chrono, Orbit, Atelier and Nocturne
 js/page.js        digital readout, chips, city search, keyboard, URL state
 js/site.js        empty hook for a hosting site's overrides
 js/land.js        land outlines for the dial map
 js/earth-tex.js   day, night and relief textures for Globe and Planisphere
+js/moon-tex.js    brightness and relief map of the Moon for Globe
 css/base.css      shared page styles
 ```
 
-Everything is a classic script, so every page also works opened straight from disk. The solar position uses low-precision almanac formulae (good to about 0.01°); time zones come from the browser's own `Intl` database.
+Everything is a classic script, so every page also works opened straight from disk. The solar position uses low-precision almanac formulae (good to about 0.01°) and the Moon's the main terms of Meeus' lunar series (about 0.01° as well); time zones come from the browser's own `Intl` database.
 
 ## Notes
 
 - Globe needs WebGL 2. The VR and AR buttons appear only where the browser reports WebXR support. The stereo render path has been exercised with a simulated headset, not on real hardware.
+- Globe's Moon is to scale with the Earth and sits over the right spot, with its real phase, tilt and libration, but the gap between the two is drawn at about a twenty-fifth of the true 60 Earth radii so that both fit on one page. A pale ring on the ground marks where it is overhead. It thins to a ghost while it crosses in front of the Earth, so it never hides the cities. Both shadows are worked out at the real distance, so lunar and solar eclipses show up when they happen.
 - Nocturne's repeater and Chrono's pusher clicks use Web Audio and only sound after a click or key press.
 
 ## Credits
 
 - Land outlines: [Natural Earth](https://www.naturalearthdata.com/) 1:110m, public domain, via [world-atlas](https://github.com/topojson/world-atlas).
 - Earth imagery: NASA Blue Marble and Earth at Night (NASA Earth Observatory / Visible Earth), packaged in the [three-globe](https://github.com/vasturiano/three-globe) examples.
+- Moon map and relief: NASA Scientific Visualization Studio [CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) (Lunar Reconnaissance Orbiter), public domain, packaged in the [globe.gl](https://github.com/vasturiano/globe.gl) examples.
 
 ## License
 
